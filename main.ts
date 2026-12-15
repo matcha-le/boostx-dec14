@@ -79,4 +79,4 @@ const summary = {
   id_span: (BigInt(ids[ids.length - 1]) - BigInt(ids[0])).toString(),
 };
 writeFileSync(join(outDir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
-console.log(`ok: ${list.length} post(s) from @${[...handles][0]}`);
+console.log(`ok: ${list.length} quote post(s) from @${[...handles][0]} for ${summary.edition}`);
