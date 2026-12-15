@@ -1,82 +1,98 @@
-// Entry vehicle for boost-x-daily-20261214-2000 (Dec 14 edition).
-// The real entry is four quote posts on X; this program reads POSTS.json,
-// validates the address list, mirrors it to the output directory, and
-// writes a deterministic summary beside the mirror.
+// Boost X entry vehicle for the 20261214 edition.
+// The entry itself is the quote posts named in POSTS.json; this program
+// is the sanity gate in front of them. It checks the address list is
+// canonical, complete, and from one account, mirrors it into the output
+// directory, and drops a small summary next to the mirror. Any problem
+// exits non-zero with the reason on stderr.
+
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const botDir = process.env.MAKEFUN_BOT_DIR ?? here;
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? join(here, "out");
+const EDITION = "boost-x-daily-20261214-2000";
+const MAX_POSTS = 4;
 
-const raw = readFileSync(join(botDir, "POSTS.json"), "utf8");
-const doc: unknown = JSON.parse(raw);
-const posts = (doc as { posts?: unknown }).posts;
-if (!Array.isArray(posts) || posts.some((p) => typeof p !== "string")) {
-  console.error("POSTS.json must hold {\"posts\": [\"https://x.com/<handle>/status/<id>\", ...]}");
+const here = dirname(fileURLToPath(import.meta.url));
+const sourceDir = process.env.MAKEFUN_BOT_DIR ?? here;
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? join(here, "out");
+
+function fail(reason: string): never {
+  console.error(`boostx entry rejected: ${reason}`);
   process.exit(1);
 }
-const list = posts as string[];
-if (list.length === 0 || list.length > 4) {
-  console.error(`POSTS.json must name 1 to 4 posts, found ${list.length}`);
-  process.exit(1);
+
+let parsed: unknown;
+try {
+  parsed = JSON.parse(readFileSync(join(sourceDir, "POSTS.json"), "utf8"));
+} catch {
+  fail("POSTS.json is missing or not valid JSON");
 }
-const template = list.filter((p) => p.includes("TO_BE_FILLED"));
-if (template.length === list.length) {
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, "POSTS.json"), JSON.stringify({ posts: list }, null, 2) + "\n");
-  console.log("template: quote post addresses still to come");
+
+const postsField = (parsed as { posts?: unknown }).posts;
+if (!Array.isArray(postsField)) fail("POSTS.json needs a posts array");
+const posts = postsField as unknown[];
+if (posts.some((entry) => typeof entry !== "string")) {
+  fail("every post address must be a string");
+}
+const addresses = posts as string[];
+if (addresses.length === 0 || addresses.length > MAX_POSTS) {
+  fail(`expected 1-${MAX_POSTS} posts, found ${addresses.length}`);
+}
+
+// Placeholder rows are the scaffold state, not an entry: mirror them so
+// the template still runs green, but say plainly that nothing is entered.
+const placeholders = addresses.filter((a) => a.includes("TO_BE_FILLED"));
+if (placeholders.length === addresses.length) {
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(
+    join(outputDir, "POSTS.json"),
+    JSON.stringify({ posts: addresses }, null, 2) + "\n",
+  );
+  console.log("template only: no quote post addresses entered yet");
   process.exit(0);
 }
-if (template.length > 0) {
-  console.error("template marker mixed with real addresses");
-  process.exit(1);
+if (placeholders.length > 0) fail("placeholder mixed with real addresses");
+
+// Canonical form only. The house matcher compares literal addresses, so
+// aliases, query strings, and trailing slashes are treated as defects
+// here rather than silently normalised away.
+const ADDRESS = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([1-9]\d{14,19})$/;
+const accounts = new Set<string>();
+const ids: bigint[] = [];
+for (const address of addresses) {
+  const match = ADDRESS.exec(address);
+  if (!match) fail(`non-canonical post address: ${address}`);
+  accounts.add(match[1].toLowerCase());
+  ids.push(BigInt(match[2]));
 }
-// Canonical addresses only: no www/mobile/twitter aliases, no query string,
-// no trailing slash, and a snowflake-sized status id without a leading zero.
-// Aliases resolve in a browser, but the house matcher compares the literal
-// address, so a non-canonical form risks an unmatched post.
-const pattern = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([1-9]\d{14,19})$/;
-const ids: string[] = [];
-const handles = new Set<string>();
-for (const p of list) {
-  const m = pattern.exec(p);
-  if (!m) {
-    console.error(`malformed or non-canonical post address: ${p}`);
-    process.exit(1);
-  }
-  handles.add(m[1].toLowerCase());
-  ids.push(m[2]);
+if (accounts.size !== 1) fail("posts must all come from one X account");
+if (new Set(ids.map(String)).size !== ids.length) {
+  fail("the same post is named twice");
 }
-// Snowflake ids grow with time, so the list must already be chronological.
-// An out-of-order list usually means a stale address crept back in.
+// Status ids are snowflakes: they grow with time, so an ascending list
+// is also a chronological one. Disorder usually means a stale address.
 for (let i = 1; i < ids.length; i++) {
-  if (BigInt(ids[i]) <= BigInt(ids[i - 1])) {
-    console.error("posts must be listed oldest first (status ids ascending)");
-    process.exit(1);
-  }
+  if (ids[i] <= ids[i - 1]) fail("posts must be listed oldest first");
 }
-if (new Set(ids).size !== ids.length) {
-  console.error("a post is named twice");
-  process.exit(1);
-}
-if (handles.size !== 1) {
-  console.error("all posts must come from one X account");
-  process.exit(1);
-}
-mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, "POSTS.json"), JSON.stringify({ posts: list }, null, 2) + "\n");
-// Ids are validated ascending, so first/last are the time bounds and their
-// difference is a rough posting-window size in snowflake units.
+
+mkdirSync(outputDir, { recursive: true });
+writeFileSync(
+  join(outputDir, "POSTS.json"),
+  JSON.stringify({ posts: addresses }, null, 2) + "\n",
+);
 const summary = {
-  edition: "boost-x-daily-20261214-2000",
-  count: list.length,
-  account: [...handles][0],
-  post_ids: ids,
-  first_post_id: ids[0],
-  last_post_id: ids[ids.length - 1],
-  id_span: (BigInt(ids[ids.length - 1]) - BigInt(ids[0])).toString(),
+  edition: EDITION,
+  account: [...accounts][0],
+  count: addresses.length,
+  first_id: ids[0].toString(),
+  last_id: ids[ids.length - 1].toString(),
+  id_span: (ids[ids.length - 1] - ids[0]).toString(),
 };
-writeFileSync(join(outDir, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
-console.log(`ok: ${list.length} quote post(s) from @${[...handles][0]} for ${summary.edition}`);
+writeFileSync(
+  join(outputDir, "summary.json"),
+  JSON.stringify(summary, null, 2) + "\n",
+);
+console.log(
+  `ok: ${summary.count} quote post(s) from @${summary.account} (${EDITION})`,
+);
+for (const address of addresses) console.log(`  ${address}`);
